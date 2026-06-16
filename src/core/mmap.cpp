@@ -9,7 +9,8 @@
 #include <unistd.h>
 namespace mm_arena::core {
     [[nodiscard]]std::size_t page_size() {
-        return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+        static const auto cached_page_size = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+        return cached_page_size;
     }
 
     [[nodiscard]]std::size_t aligned_size(std::size_t size) {

@@ -30,13 +30,24 @@ FetchContent_Declare(
         GIT_REPOSITORY https://github.com/google/googletest.git
         GIT_TAG v1.17.0
 )
-set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(googletest)
+set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+set(BENCHMARK_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+
+FetchContent_Declare(
+        google_benchmark
+        GIT_REPOSITORY https://github.com/google/benchmark.git
+        GIT_TAG v1.9.1
+)
+set(BENCHMARK_DOWNLOAD_DEPENDENCIES OFF CACHE BOOL "" FORCE)
+set(BENCHMARK_ENABLE_WERROR OFF CACHE BOOL "" FORCE)
+
+
+
+FetchContent_MakeAvailable(googletest google_benchmark)
 
 add_executable(mmap_test
         tests/mmap_test.cpp
 )
-
 target_link_libraries(mmap_test
         PRIVATE
         llmalloc
@@ -47,3 +58,12 @@ target_link_libraries(mmap_test
 enable_testing()
 include(GoogleTest)
 gtest_discover_tests(mmap_test)
+
+add_executable(mmap_bench
+        benchmarks/workloads/mmap_bench.cpp
+)
+target_link_libraries(mmap_bench
+        PRIVATE
+        llmalloc
+        benchmark::benchmark
+)
