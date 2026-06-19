@@ -17,6 +17,9 @@ target_compile_options(project_warnings INTERFACE
 
 add_library(llmalloc STATIC
         src/core/mmap.cpp
+        src/core/mmap.h
+        src/core/arena.cpp
+        src/core/arena.h
 )
 target_include_directories(llmalloc
         PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src

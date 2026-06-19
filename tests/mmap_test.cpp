@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 #include "core/mmap.h"
 
-TEST(CoreMmapTest, MapsAndUnmapsSinglePage)g {
+TEST(CoreMmapTest, MapsAndUnmapsSinglePage) {
     constexpr size_t PAGE_SIZE = 4096;
     void* ptr = mm_arena::core::map_pages(PAGE_SIZE);
 
