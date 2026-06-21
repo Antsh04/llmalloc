@@ -26,7 +26,7 @@ namespace  mm_arena::core {
 
         freenode sentinel_head;
         freenode sentinel_tail;
-        freenode* last_searched_node = sentinel_head.next;
+        freenode* last_searched_node;
         
 
 
@@ -35,10 +35,11 @@ namespace  mm_arena::core {
         void arena_init(std::size_t sz) ;
 
         [[nodiscard]]
-        std::uintptr_t allocate(std::size_t sz) ;
+        void* allocate(std::size_t sz) ;
 
         [[nodiscard]]
         int deallocate(void* ptr) ;
+
 
     };
 }

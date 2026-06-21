@@ -1,4 +1,6 @@
 .idea/
 cmake-build-*/
 .idea/
-cmake-build-*/
+cmake-build-*/exit
+main.cpp
+main.o

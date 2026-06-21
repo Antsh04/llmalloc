@@ -50,3 +50,25 @@ target_link_libraries(mmap_test
 enable_testing()
 include(GoogleTest)
 gtest_discover_tests(mmap_test)
+add_executable(main
+        main.cpp
+)
+
+target_link_libraries(main
+        PRIVATE
+        llmalloc
+        project_warnings
+)
+add_library(sanitizers INTERFACE)
+
+target_compile_options(sanitizers INTERFACE
+        -fsanitize=address
+        -g
+)
+
+target_link_options(sanitizers INTERFACE
+        -fsanitize=address
+)
+target_link_libraries(llmalloc PRIVATE sanitizers)
+target_link_libraries(main PRIVATE sanitizers)
+target_link_libraries(mmap_test PRIVATE sanitizers)
