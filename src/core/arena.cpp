@@ -27,7 +27,6 @@ namespace mm_arena::core {
         if (sz<32 || sz> 2*1024*1024*100)
             return nullptr;
         const std::size_t alloc_size = (sz + 7) & ~7;
-        const auto size_for_freelist= alloc_size + sizeof(block_header) + sizeof(std::size_t) ;
 
         // FIRST CHECKING FREELIST
         for(int i=0 ; i<10 ;i++){
@@ -44,6 +43,7 @@ namespace mm_arena::core {
             auto* header =reinterpret_cast<block_header*>(reinterpret_cast<std::size_t>(cur_node)- sizeof(block_header));
 
             // IF FOUND PERFECT FIT
+            assert(cur_node != &sentinel_head && cur_node != &sentinel_tail && "Cursor poisoned by sentinels!");
             std::uintptr_t size_to_be_checked = (header->size & ~std::size_t(7));
             const bool is_perfect_fit_for_allocation = (size_to_be_checked >= alloc_size) && ((size_to_be_checked - alloc_size) < 32);
             if (is_perfect_fit_for_allocation) {
@@ -109,9 +109,12 @@ namespace mm_arena::core {
 
         std::uintptr_t free_region_start_ptr = new_base_offset + block_tot_size;
         auto base_end_ptr= new_base_offset+alloc_needed;
-        auto block_size = alloc_needed-block_tot_size-sizeof(block_header)-sizeof(std::size_t);
-        if (block_size<32)
+        auto block_size = alloc_needed-block_tot_size;
+        if (block_size<32) {
             core::mun_pages(reinterpret_cast<void*>(free_region_start_ptr) ,block_size);
+            return reinterpret_cast<void*>(block_start_addr);
+        }
+        block_size-=sizeof(block_header)+sizeof(std::size_t);
         reinterpret_cast<block_header*>(free_region_start_ptr)->size=block_size|2;
         *reinterpret_cast<std::uintptr_t*>(base_end_ptr - sizeof(std::size_t))=block_size;
 
@@ -138,9 +141,9 @@ namespace mm_arena::core {
             return 0;
         }
 
-        const bool if_prev = (block_head_addr != base_offset);
+        const bool if_prev = (block_head_addr > base_offset) && (block_head_addr<offset) ;
         const std::uintptr_t next_header_addr =reinterpret_cast<std::uintptr_t>(ptr) + (header->size & ~std::size_t(7)) + sizeof(std::size_t);
-        const bool if_next =next_header_addr >= base_offset && next_header_addr + sizeof(block_header) <= offset;
+        const bool if_next = next_header_addr >= base_offset && (next_header_addr + sizeof(block_header)) <= offset;
         auto next_block_status=0;
         auto prev_block_status=0;
 
@@ -211,7 +214,7 @@ namespace mm_arena::core {
 
             case 3:
                 //both next and prev are free;
-                next_freenode-> next ->prev= next_freenode->prev;
+                next_freenode->next->prev= next_freenode->prev;
                 next_freenode-> prev->next=next_freenode->next;
                 status_of_last_search =  last_searched_node == next_freenode;
                 if (status_of_last_search)
