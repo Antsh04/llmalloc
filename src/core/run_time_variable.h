@@ -1,0 +1,8 @@
+//
+// Created by antsh04 on 6/25/26.
+//
+
+#ifndef LLMALLOC_RUN_TIME_VARIABLE_H
+#define LLMALLOC_RUN_TIME_VARIABLE_H
+
+#endif //LLMALLOC_RUN_TIME_VARIABLE_H

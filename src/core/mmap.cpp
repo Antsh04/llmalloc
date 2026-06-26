@@ -3,26 +3,45 @@
 //
 
 #include "mmap.h"
-#include<cstddef>
-#include<sys/mman.h>
-#include<new>
+#include <cstdint>
+#include <sys/mman.h>
+#include <new>
 #include <unistd.h>
+#include <sys/auxv.h>
+
 namespace mm_arena::core {
-    [[nodiscard]]std::size_t page_size() {
-        return static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+
+
+    [[nodiscard]] constexpr std::size_t huge_page_size(){
+        return 2 * 1024 * 1024;
     }
 
-    [[nodiscard]]std::size_t aligned_size(std::size_t size) {
-        std::size_t pg=page_size();
+    [[nodiscard]]constexpr std::size_t page_size() {
+        static const std::size_t base_size = ::getauxval(AT_PAGESZ);
+        return base_size;
+    }
 
-        return (size + (pg-1)) & ~(pg-1);
+    [[nodiscard]] std::size_t align_to_huge(std::size_t size) {
+        constexpr std::size_t hp = huge_page_size();
+        return (size + (hp - 1)) & ~(hp - 1);
+    }
+
+    [[nodiscard]] std::size_t align_to_base(std::size_t size) {
+        std::size_t bp = page_size();
+        return (size + (bp - 1)) & ~(bp - 1);
     }
 
     [[nodiscard]] void* map_pages(const std::size_t size) {
 
-        void* p= ::mmap(nullptr,aligned_size(size),PROT_READ | PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_POPULATE,-1,0);
+        const std::size_t huge_size = align_to_huge(size);
+        void* p = ::mmap(nullptr, huge_size, PROT_READ | PROT_WRITE,MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE | MAP_HUGETLB, -1, 0);
 
-        if (p==MAP_FAILED) {
+        if (p == MAP_FAILED) {
+            const std::size_t base_sz = align_to_base(size);
+            p = ::mmap(nullptr, base_sz, PROT_READ | PROT_WRITE,MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+        }
+
+        if (p == MAP_FAILED) {
             throw std::bad_alloc();
         }
 
@@ -30,6 +49,10 @@ namespace mm_arena::core {
     }
 
     int mun_pages(void* ptr, std::size_t size) {
-        return ::munmap(ptr,aligned_size(size));;
+
+        if ((reinterpret_cast<std::uintptr_t>(ptr) & (huge_page_size() - 1)) == 0) {
+            return ::munmap(ptr, align_to_huge(size));
+        }
+        return ::munmap(ptr, align_to_base(size));
     }
 }

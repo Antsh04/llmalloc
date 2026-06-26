@@ -9,11 +9,13 @@
 
 namespace mm_arena::core {
 
-    [[nodiscard]]
-    std::size_t page_size();
 
     [[nodiscard]]
-    std::size_t aligned_size(std::size_t size);
+    std::size_t constexpr page_size();
+
+    [[nodiscard]] std::size_t align_to_huge(std::size_t size);
+
+    [[nodiscard]] std::size_t align_to_base(std::size_t size);
 
     [[nodiscard]]
     void* map_pages(std::size_t size);
