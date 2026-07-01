@@ -6,23 +6,21 @@
 #define HEAPCRAFT_MMAP_H
 
 #include <cstddef>
+#include <utility>
 
 namespace mm_arena::core {
+    [[nodiscard]]
+    std::size_t page_size();
 
+    [[nodiscard]] inline std::size_t align_to_huge(std::size_t size);
+
+    [[nodiscard]] inline std::size_t align_to_base(std::size_t size);
 
     [[nodiscard]]
-    std::size_t constexpr page_size();
+    std::pair<void *, bool> map_pages(std::size_t size);
 
-    [[nodiscard]] std::size_t align_to_huge(std::size_t size);
-
-    [[nodiscard]] std::size_t align_to_base(std::size_t size);
-
-    [[nodiscard]]
-    void* map_pages(std::size_t size);
-
-    int mun_pages(void* ptr,
-                     std::size_t size);
-
+    int mun_pages(void *ptr,
+                  std::size_t size);
 }
 
 #endif //HEAPCRAFT_MMAP_H

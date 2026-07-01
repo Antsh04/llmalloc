@@ -8,20 +8,54 @@
 #include<algorithm>
 #include<core/bin_control.h>
 
+#include "arena.h"
 
-void* segregated_bin::allocate(std::size_t sz) {
+namespace mm_arena::core {
+    class arena_manager;
+}
+
+void *segregated_bin::allocate(std::size_t sz) {
     //perfecting the size;
-    sz=std::bit_ceil(sz);
+    sz = std::bit_ceil(sz);
 
-    uint8_t index= std::max(0,std::countr_zero(sz)-3);
-    void* ptr= bin[index].allocate_block();
+    uint8_t index = static_cast<uint8_t>(std::max(0, std::countr_zero(sz) - 3));
+    bool index_is_uncertain = (index < 12);
+
+    void *ptr = nullptr;
+    if (index_is_uncertain) [[likely]] {
+        ptr = bin[index].allocate_block();
+    } else [[unlikely]] {
+        ptr = ar->allocate_new_custom_chunk(sz);
+    }
     return ptr;
 }
 
-int segregated_bin::deallocate(void* ptr) {
+int segregated_bin::deallocate(void *ptr) {
+    bool is_custom = false;
+    if (!ar->is_inside_arena(ptr)) {
+        std::uintptr_t page_start_addr = reinterpret_cast<std::uintptr_t>(ptr) & (~run_time_variables::mask);
 
-    std::uintptr_t page_start_addr = reinterpret_cast<std::uintptr_t>(ptr)&(~run_time_variables::mask);
+        auto *footer = reinterpret_cast<page_metadata *>(page_start_addr);
+
+        uint8_t bin_num = footer->bin_index;
+        if (bin_num == 255)
+            is_custom = true;
 
 
+        if (is_custom) {
+            std::size_t size = footer->page_size;
+            mm_arena::core::mun_pages(reinterpret_cast<void *>(page_start_addr), size);
+        }
+        return 0;
+    }
 
+
+    std::uintptr_t page_start_addr = reinterpret_cast<std::uintptr_t>(ptr) & (~run_time_variables::mask);
+    std::uintptr_t page_footer_addr = page_start_addr + run_time_variables::footer_offset_from_start;
+
+    auto &footer = *reinterpret_cast<page_metadata *>(page_footer_addr);
+    uint8_t index = footer.bin_index;
+    int val = bin[index].deallocate_block(ptr, &footer);
+
+    return val;
 }

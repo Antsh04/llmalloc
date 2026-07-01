@@ -1,233 +1,191 @@
 //
 // Created by antsh04 on 6/16/26.
+
 //
 
 #include "arena.h"
-#include<cstddef>
 #include<cstdint>
 #include<core/mmap.h>
-#include<iostream>
-#include<cassert>
+#include <bit>
+#include<core/page_metadata_footer.h>
+#include<cstring>
+#include<core/run_time_variable.h>
+#include<algorithm>
+
 
 namespace mm_arena::core {
-    void arena_manager::arena_init(std::size_t sz) {
-        base_offset = reinterpret_cast<std::uintptr_t>(mm_arena::core::map_pages(sz));
-        offset = base_offset;
-        size = sz;
-        arena_end_ptr= base_offset+size;
+    void arena_manager::arena_init(const std::size_t sz) {
+        std::pair<void *, bool> l = mm_arena::core::map_pages(sz);
+        base_offset = reinterpret_cast<std::uintptr_t>(l.first);
+        mmap_huge_tlb_used = l.second;
+        size = mm_arena::core::align_to_base(sz);
+        if (mmap_huge_tlb_used) [[likely]] {
+            size = mm_arena::core::align_to_huge(sz);
+        }
 
-        sentinel_head.next = &sentinel_tail;
-        sentinel_head.prev=nullptr;
-        sentinel_tail.prev = &sentinel_head;
-        sentinel_tail.next = nullptr;
-        last_searched_node = sentinel_head.next;
+        arena_end_ptr = base_offset + size;
+        std::memset(page_bitmap, 0, sizeof(page_bitmap));
+        page_register = 0;
+
+        std::uintptr_t offset = base_offset;
+        for (uint8_t i = 3; i <= 14; i++) {
+            uint8_t index = i - 3;
+            bin_metadata &cur_bin = this->seg.bin[index];
+            seg.ar = this;
+
+            cur_bin.arena = this;
+
+            cur_bin.active_page = reinterpret_cast<page_metadata *>(
+                offset + run_time_variables::footer_offset_from_start);
+            offset += run_time_variables::page_size;
+
+            page_metadata *footer = cur_bin.active_page;
+            footer->prev = nullptr;
+            footer->next = nullptr;
+            footer->log2_size = i;
+            footer->page_size = this->page_size;
+            footer->bin_index = index;
+
+            footer->free_count = static_cast<uint16_t>(
+                (run_time_variables::page_size - run_time_variables::page_metadata_size) >> i);
+
+            for (uint8_t j = 0; j < 8; ++j)
+                footer->page_block_bitmap[j] = UINT64_MAX;
+
+            uint8_t full_free_registers = footer->free_count >> 6;
+            uint8_t remaining_free_bits = footer->free_count & 63;
+
+            footer->register_status = UINT8_MAX;
+            for (uint8_t j = 0; j < full_free_registers; ++j) {
+                footer->page_block_bitmap[j] = 0;
+                footer->register_status = static_cast<uint8_t>(footer->register_status & ~(1u << j));
+            }
+
+            if (remaining_free_bits) {
+                footer->page_block_bitmap[full_free_registers] = ~((1ULL << remaining_free_bits) - 1);
+                footer->register_status = static_cast<uint8_t>(footer->register_status & ~(1u << full_free_registers));
+            }
+
+            this->page_bitmap[0] |= (1ULL << index);
+            cur_bin.prototype = *footer;
+        }
     }
 
-    void* arena_manager::allocate(std::size_t sz) {
-        if (sz<32 || sz> 2*1024*1024*100)
-            return nullptr;
-        const std::size_t alloc_size = (sz + 7) & ~7;
-
-        // FIRST CHECKING FREELIST
-        for(int i=0 ; i<10 ;i++){
-
-            [[unlikely]]if (sentinel_head.next == &sentinel_tail && sentinel_tail.prev == &sentinel_head ) {
-                break;
+    inline page_metadata *arena_manager::allocate_single_page(const page_metadata &prototype, uint8_t &reg) {
+        const std::uint8_t free_page_bitmap_index = static_cast<std::uint8_t>(std::countr_zero(
+            static_cast<std::uint64_t>(~reg)));
+        if (free_page_bitmap_index >= 8) {
+            try {
+                std::pair<void *, bool> mapped = mm_arena::core::map_pages(page_size);
+                auto *footer = reinterpret_cast<page_metadata *>(
+                    reinterpret_cast<std::byte *>(mapped.first) + (page_size - sizeof(page_metadata)));
+                std::memcpy(footer, &prototype, sizeof(page_metadata));
+                footer->page_size = page_size;
+                return footer;
+            } catch (const std::bad_alloc &) {
+                return nullptr;
             }
+        }
 
-            [[unlikely]]if(last_searched_node == &sentinel_tail) {
-                last_searched_node=sentinel_head.next;
-            }
+        std::uint64_t &bitmap = page_bitmap[free_page_bitmap_index];
+        const std::uint8_t free_page_index = static_cast<std::uint8_t>(std::countr_zero(~bitmap));
 
-            freenode *cur_node = last_searched_node;
-            auto* header =reinterpret_cast<block_header*>(reinterpret_cast<std::size_t>(cur_node)- sizeof(block_header));
+        bitmap |= (1ULL << free_page_index);
+        if (bitmap == UINT64_MAX) [[unlikely]]
+                reg |= static_cast<uint8_t>(1u << free_page_bitmap_index);
 
-            // IF FOUND PERFECT FIT
-            assert(cur_node != &sentinel_head && cur_node != &sentinel_tail && "Cursor poisoned by sentinels!");
-            std::uintptr_t size_to_be_checked = (header->size & ~std::size_t(7));
-            const bool is_perfect_fit_for_allocation = (size_to_be_checked >= alloc_size) && ((size_to_be_checked - alloc_size) < 32);
-            if (is_perfect_fit_for_allocation) {
-                auto cur_size =size_to_be_checked;
-                header->size=header->size | 1;
-                std::uintptr_t footer_addr = reinterpret_cast<std::uintptr_t>(cur_node) + cur_size;
-                *reinterpret_cast<std::size_t*>(footer_addr) = cur_size;
-                cur_node->prev->next= cur_node->next;
-                cur_node->next->prev = cur_node->prev;
-                last_searched_node= cur_node->next;
-                if (last_searched_node == &sentinel_tail) {
-                    last_searched_node = sentinel_head.next;
+        const std::uintptr_t page_index = ((free_page_bitmap_index << 6) | free_page_index);
+
+        auto *footer = reinterpret_cast<page_metadata *>(
+            reinterpret_cast<std::byte *>(base_offset) + (page_index << run_time_variables::page_size_log2) + (
+                page_size - sizeof(page_metadata)));
+        std::memcpy(footer, &prototype, sizeof(page_metadata));
+
+        return footer;
+    }
+
+    arena_page_request_return arena_manager::allocate_pages(const page_metadata &prototype, uint8_t n) {
+        arena_page_request_return ret{};
+
+        uint8_t reg = page_register;
+
+        ret.active_page = allocate_single_page(prototype, reg);
+        if (!ret.active_page) {
+            return ret;
+        }
+
+        page_metadata *prev = ret.active_page;
+
+        if (n > 1) {
+            ret.partial_page = allocate_single_page(prototype, reg);
+            if (ret.partial_page) {
+                prev->next = nullptr;
+                ret.partial_page->prev = nullptr;
+                prev = ret.partial_page;
+
+                for (uint8_t i = 2; i < n; ++i) {
+                    page_metadata *cur = allocate_single_page(prototype, reg);
+                    if (!cur) {
+                        break;
+                    }
+                    prev->next = cur;
+                    cur->prev = prev;
+                    prev = cur;
                 }
-                return reinterpret_cast<void*>(cur_node);
+
+                ret.partial_end = prev;
+                ret.partial_end->next = nullptr;
             }
-
-            // FOUND GREATER BLOCK
-            const bool is_greater_block_fit_for_alocation= (size_to_be_checked >= alloc_size) && ((size_to_be_checked - (alloc_size +sizeof(block_header) +sizeof(std::size_t))) >= 32);
-            if (is_greater_block_fit_for_alocation) {
-
-                const std::size_t original_flags = header->size & 7;
-                const std::size_t pure_remaining_size = size_to_be_checked - (alloc_size + sizeof(block_header) + sizeof(std::size_t));
-                header->size = pure_remaining_size | original_flags;
-
-                auto* footer_cur_block = reinterpret_cast<uintptr_t*>(reinterpret_cast<std::uintptr_t>(header)+sizeof(block_header)+(header->size& ~std::size_t(7)));
-                *footer_cur_block = pure_remaining_size;
-                std::uintptr_t new_header_addr = reinterpret_cast<std::uintptr_t>(footer_cur_block) + sizeof(std::size_t);
-                reinterpret_cast<block_header*>(new_header_addr) ->size= alloc_size | 1;
-                *(reinterpret_cast<std::size_t*>((reinterpret_cast<std::byte*>(new_header_addr+ sizeof(block_header) + alloc_size))))= alloc_size;
-
-                last_searched_node= cur_node->next;
-                return reinterpret_cast<void*>(new_header_addr + sizeof(block_header));
-            }
-
-            last_searched_node= cur_node->next;
-
+        } else {
+            ret.partial_page = nullptr;
+            ret.partial_end = nullptr;
+            ret.active_page->next = nullptr;
         }
 
+        page_register = reg;
 
-        // CHECKING ARENA BASED FAST ALLOCATION
-        const bool arena_has_enough_space = (offset+sizeof(block_header)+sizeof(std::size_t)+alloc_size)<= arena_end_ptr;
-        if (arena_has_enough_space) {
-            const std::uintptr_t block_start_addr = offset + sizeof(block_header);
-            const std::uintptr_t block_end_addr = block_start_addr + alloc_size;
-
-            reinterpret_cast<block_header *>(offset)->size = alloc_size | 1;
-            *reinterpret_cast<std::size_t *>(block_end_addr) = alloc_size;
-            offset = block_end_addr + sizeof(std::size_t);
-
-            return reinterpret_cast<void*>(block_start_addr);
-        }
-
-
-        // WE NEED TO GET MORE SPACE FROM os
-        std::size_t alloc_needed=alloc_size+ sizeof(block_header)+sizeof(std::size_t);
-        const auto page_size = core::page_size();
-        std::size_t block_tot_size = alloc_needed;
-        alloc_needed= (alloc_needed+page_size-1) & ~(page_size -1);
-        const auto new_base_offset = reinterpret_cast<std::uintptr_t>(map_pages(alloc_needed));
-        const std::uintptr_t block_start_addr = new_base_offset + sizeof(block_header);
-        (*reinterpret_cast<block_header*>(new_base_offset)).size = alloc_size| 3;
-        *reinterpret_cast<std::uintptr_t*>(block_start_addr + alloc_size)= alloc_size;
-
-        std::uintptr_t free_region_start_ptr = new_base_offset + block_tot_size;
-        auto base_end_ptr= new_base_offset+alloc_needed;
-        auto block_size = alloc_needed-block_tot_size;
-        if (block_size<32) {
-            core::mun_pages(reinterpret_cast<void*>(free_region_start_ptr) ,block_size);
-            return reinterpret_cast<void*>(block_start_addr);
-        }
-        block_size-=sizeof(block_header)+sizeof(std::size_t);
-        reinterpret_cast<block_header*>(free_region_start_ptr)->size=block_size|2;
-        *reinterpret_cast<std::uintptr_t*>(base_end_ptr - sizeof(std::size_t))=block_size;
-
-        auto freenode_start_addr= free_region_start_ptr + sizeof(block_header);
-        auto *base_freenode = reinterpret_cast<freenode*>(freenode_start_addr);
-        sentinel_tail.prev->next=base_freenode;
-        base_freenode->prev=sentinel_tail.prev;
-        sentinel_tail.prev=base_freenode;
-        base_freenode->next = &sentinel_tail;
-        return reinterpret_cast<void*>(block_start_addr);
+        return ret;
     }
 
     int arena_manager::deallocate(void *ptr) {
-        const std::uintptr_t block_head_addr = reinterpret_cast<std::uintptr_t>(ptr) - sizeof(block_header);
-        auto *header = reinterpret_cast<block_header *>(block_head_addr);
+        bool page_claim_back_by_arena = reinterpret_cast<std::uintptr_t>(ptr) >= base_offset && reinterpret_cast<
+                                            std::uintptr_t>(ptr) < arena_end_ptr;
+        if (page_claim_back_by_arena) [[likely]] {
+            auto page_start_addr = reinterpret_cast<std::uintptr_t>(ptr) -
+                                   run_time_variables::page_start_offset_from_footer;
+            auto page_index_from_start = (page_start_addr - base_offset) >> run_time_variables::page_size_log2;
 
-        //dunamically allocated block deallocation
-        const auto mun_map_needed = (header->size>>1) & 1;
-        header->size = header->size & ~1;
-        [[unlikely]]if (mun_map_needed) {
-            auto base_ptr = reinterpret_cast<std::uintptr_t>(ptr) - sizeof(block_header);
-            auto dealloc_needed= header->size + sizeof(block_header) + sizeof(std::size_t);
-            mm_arena::core::mun_pages(reinterpret_cast<void*>(base_ptr) , dealloc_needed);
-            return 0;
+            auto page_block_index = (page_index_from_start) >> 6;
+            auto page_block_offset = page_index_from_start & 63;
+
+            page_register = static_cast<uint8_t>(page_register & ~(1ULL << page_block_index));
+            page_bitmap[page_block_index] &= ~(1ULL << page_block_offset);
+        } else [[unlikely]] {
+            auto *footer = reinterpret_cast<page_metadata *>(ptr);
+            std::size_t sz = footer->page_size;
+            void *page_start = reinterpret_cast<void *>(
+                reinterpret_cast<std::uintptr_t>(ptr) - (sz - sizeof(page_metadata)));
+            mm_arena::core::mun_pages(page_start, sz);
         }
-
-        const bool if_prev = (block_head_addr > base_offset) && (block_head_addr<offset) ;
-        const std::uintptr_t next_header_addr =reinterpret_cast<std::uintptr_t>(ptr) + (header->size & ~std::size_t(7)) + sizeof(std::size_t);
-        const bool if_next = next_header_addr >= base_offset && (next_header_addr + sizeof(block_header)) <= offset;
-        auto next_block_status=0;
-        auto prev_block_status=0;
-
-        // checking if prev block is free
-        std::uintptr_t prev_footer_addr;
-        std::size_t prev_size;
-        block_header *prev_header ;
-        [[likely]]if (if_prev) {
-            prev_footer_addr = block_head_addr - sizeof(std::size_t);
-            prev_size = *reinterpret_cast<std::size_t *>(prev_footer_addr) & ~(7);
-            prev_header = reinterpret_cast<block_header *>(prev_footer_addr - prev_size - sizeof(block_header));
-            prev_block_status = !(prev_header->size & 1);
-        }
-
-        //checking if next block is free;
-        block_header *next_header ;
-        freenode* next_freenode;
-        [[likely]]if (if_next) {
-            next_header = reinterpret_cast<block_header *>(next_header_addr);
-            next_block_status = !(next_header->size & 1);
-            next_freenode = reinterpret_cast<freenode *>(next_header_addr + sizeof(block_header));
-        }
-
-        // merge metadata collection
-        const auto merge_constant = (next_block_status << 1) + prev_block_status;
-        void *address = reinterpret_cast<char *>(block_head_addr) + sizeof(block_header);
-        auto cur_freenode = static_cast<freenode*>(address);
-        bool status_of_last_search ;
-        bool last_search_status ;
-
-        //doing merging;
-        switch (merge_constant) {
-            default:
-                // just only adding single new block to freelist
-                cur_freenode->next = &sentinel_tail;
-                cur_freenode->prev = sentinel_tail.prev;
-
-                sentinel_tail.prev->next = cur_freenode;
-                sentinel_tail.prev = cur_freenode;
-                last_search_status = last_searched_node==&sentinel_tail;
-                if (last_search_status){
-                    last_searched_node=cur_freenode;
-                }
-                break;
-
-            case 1:
-                // prev is free
-                prev_header->size = prev_header->size + header->size + sizeof(std::size_t) + sizeof(block_header);
-                *reinterpret_cast<std::uintptr_t *>(reinterpret_cast<std::uintptr_t>(ptr) + header->size) = prev_header->size;
-                break;
-
-            case 2:
-                // next is free
-                cur_freenode->next = next_freenode->next;
-                cur_freenode->prev = next_freenode->prev;
-
-                next_freenode->prev->next = cur_freenode;
-                next_freenode->next->prev = cur_freenode;
-
-                status_of_last_search =  last_searched_node == next_freenode;
-                if (status_of_last_search)
-                    last_searched_node=cur_freenode;
-
-                header->size += next_header->size + sizeof(std::size_t) + sizeof(block_header);
-                *reinterpret_cast<std::uintptr_t *>(next_header_addr + sizeof(block_header) + next_header->size) =
-                        header->size;
-                break;
-
-            case 3:
-                //both next and prev are free;
-                next_freenode->next->prev= next_freenode->prev;
-                next_freenode-> prev->next=next_freenode->next;
-                status_of_last_search =  last_searched_node == next_freenode;
-                if (status_of_last_search)
-                    //since prev block is now big enough and is gauranteed to exist we shift last_searched_node to it
-                    last_searched_node=reinterpret_cast<freenode*>(reinterpret_cast<std::byte*>(prev_header)+ sizeof(block_header));
-
-                prev_header->size += header->size + next_header->size + 2 * (sizeof(std::size_t) + sizeof(block_header));
-                *reinterpret_cast<std::uintptr_t *>(next_header_addr + sizeof(block_header) + next_header->size) =prev_header->size;
-                break;
-        }
-
-
         return 0;
     }
 
+    void *arena_manager::allocate_new_custom_chunk(std::size_t s) {
+        std::size_t aligned_user_size = mm_arena::core::align_to_base(s);
+        std::size_t total_mapped_size = aligned_user_size + page_size;
+
+        try {
+            std::pair<void *, bool> mapped = mm_arena::core::map_pages(total_mapped_size);
+
+            auto *footer = reinterpret_cast<page_metadata *>(mapped.first);
+            std::memset(footer, 0, sizeof(page_metadata));
+            footer->bin_index = 255;
+            footer->page_size = total_mapped_size;
+
+            return reinterpret_cast<void *>(reinterpret_cast<std::byte *>(mapped.first) +
+                                            run_time_variables::page_metadata_size);
+        } catch (const std::bad_alloc &) {
+            return nullptr;
+        }
+    }
 }

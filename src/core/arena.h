@@ -7,39 +7,41 @@
 
 #include<cstddef>
 #include<cstdint>
+#include<core/arena_page_request_return_struct.h>
+#include<core/segregated_bins.h>
 
 namespace  mm_arena::core {
     class arena_manager {
     private:
-        std::size_t size;
-        std::uintptr_t base_offset;
-        std::uintptr_t offset;
-        std::uintptr_t arena_end_ptr;
-        struct block_header {
-            std::size_t size;
-        };
+        segregated_bin seg ;
+        std::size_t size=0;
+        std::uintptr_t base_offset = 0;
+        std::uintptr_t arena_end_ptr = 0;
+        uint64_t page_bitmap[8] = {0};
 
-        struct freenode {
-            freenode* next;
-            freenode* prev;
-        };
-
-        freenode sentinel_head;
-        freenode sentinel_tail;
-        freenode* last_searched_node;
-        
-
+        std::size_t page_size=mm_arena::core::page_size();
+        uint8_t page_register=0;
+        bool mmap_huge_tlb_used=true;
 
     public:
-
         void arena_init(std::size_t sz) ;
 
         [[nodiscard]]
-        void* allocate(std::size_t sz) ;
+        arena_page_request_return allocate_pages(const page_metadata& page, uint8_t n);
 
         [[nodiscard]]
         int deallocate(void* ptr) ;
 
+        inline page_metadata* allocate_single_page(const page_metadata& prototype,std::uint8_t& reg);
+
+        [[nodiscard]]
+        void* allocate_new_custom_chunk(std::size_t s);
+
+        [[nodiscard]]
+        bool is_inside_arena(void* ptr) const {
+            return reinterpret_cast<std::uintptr_t>(ptr) >= base_offset &&
+                   reinterpret_cast<std::uintptr_t>(ptr) < arena_end_ptr;
+        }
 
     };
 }

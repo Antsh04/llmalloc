@@ -6,17 +6,17 @@
 #define LLMALLOC_PAGE_METADATA_FOOTER_H
 #include<cstdint>
 #include<core/mmap.h>
-struct alignas(64) page_metadata {
 
+struct alignas(64) page_metadata {
     std::uint64_t page_block_bitmap[8];
+    uint8_t log2_size;
+    uint16_t free_count;
+    uint8_t register_status;
+    uint8_t bin_index;
 
     std::size_t page_size;
-    page_metadata* next;
-    page_metadata* prev;
-
-    uint8_t log2_size;
-    uint8_t free_count;
-    uint8_t register_status;
+    page_metadata *next;
+    page_metadata *prev;
 };
 
 #endif //LLMALLOC_PAGE_METADATA_FOOTER_H

@@ -4,3 +4,7 @@ cmake-build-*/
 cmake-build-*/exit
 main.cpp
 main.o
+/usr/include
+/usr/lib/gcc/x86_64-linux-gnu/13/include
+/usr/local/include
+build/_deps/

@@ -6,31 +6,28 @@
 #define LLMALLOC_SEGREGATED_BINS_H
 #include<cstdint>
 #include<core/bin_control.h>
-#include<core/arena.h>
+#include<core/page_metadata_footer.h>
+#include<core/run_time_variable.h>
 
+namespace mm_arena::core {
+    class arena_manager;
+}
 
-namespace run_time_variables {
-    static inline const std::size_t page_size=mm_arena::core::page_size();
-    static inline const uint64_t mask= (page_size) -1;
-
-};
 
 class segregated_bin {
-
 private:
-    bin_metadata bin[7];
-    uint64_t page_block_bitmap;
-
-
-
+    mm_arena::core::arena_manager *ar;
+    inline static constexpr std::size_t num_bins = 12;
+    bin_metadata bin[num_bins];
+    uint32_t bin_space[5];
+    friend class mm_arena::core::arena_manager;
 
 public:
     [[nodiscard]]
-    void* allocate(std::size_t sz) ;
+    void *allocate(std::size_t sz);
 
     [[nodiscard]]
-    int deallocate(void* ptr);
-
+    int deallocate(void *ptr);
 };
 
 
