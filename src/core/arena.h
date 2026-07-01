@@ -27,6 +27,9 @@ namespace  mm_arena::core {
         void arena_init(std::size_t sz) ;
 
         [[nodiscard]]
+        segregated_bin& get_seg() { return seg; }
+
+        [[nodiscard]]
         arena_page_request_return allocate_pages(const page_metadata& page, uint8_t n);
 
         [[nodiscard]]

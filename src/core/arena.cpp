@@ -12,7 +12,6 @@
 #include<core/run_time_variable.h>
 #include<algorithm>
 
-
 namespace mm_arena::core {
     void arena_manager::arena_init(const std::size_t sz) {
         std::pair<void *, bool> l = mm_arena::core::map_pages(sz);
@@ -28,7 +27,7 @@ namespace mm_arena::core {
         page_register = 0;
 
         std::uintptr_t offset = base_offset;
-        for (uint8_t i = 3; i <= 14; i++) {
+        for (uint8_t i = 3; i <= 11; i++) {
             uint8_t index = i - 3;
             bin_metadata &cur_bin = this->seg.bin[index];
             seg.ar = this;

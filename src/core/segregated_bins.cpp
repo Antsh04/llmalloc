@@ -19,7 +19,7 @@ void *segregated_bin::allocate(std::size_t sz) {
     sz = std::bit_ceil(sz);
 
     uint8_t index = static_cast<uint8_t>(std::max(0, std::countr_zero(sz) - 3));
-    bool index_is_uncertain = (index < 12);
+    bool index_is_uncertain = (index < 9);
 
     void *ptr = nullptr;
     if (index_is_uncertain) [[likely]] {
@@ -34,22 +34,23 @@ int segregated_bin::deallocate(void *ptr) {
     bool is_custom = false;
     if (!ar->is_inside_arena(ptr)) {
         std::uintptr_t page_start_addr = reinterpret_cast<std::uintptr_t>(ptr) & (~run_time_variables::mask);
+        std::uintptr_t page_footer_addr = page_start_addr + run_time_variables::footer_offset_from_start;
+        auto *footer = reinterpret_cast<page_metadata *>(page_footer_addr);
 
-        auto *footer = reinterpret_cast<page_metadata *>(page_start_addr);
-
-        uint8_t bin_num = footer->bin_index;
-        if (bin_num == 255)
+        if (footer->bin_index < 9 && footer->page_size == run_time_variables::page_size) {
+            is_custom = false;
+        } else {
             is_custom = true;
-
+        }
 
         if (is_custom) {
-            std::size_t size = footer->page_size;
+            auto *custom_footer = reinterpret_cast<page_metadata *>(page_start_addr);
+            std::size_t size = custom_footer->page_size;
             mm_arena::core::mun_pages(reinterpret_cast<void *>(page_start_addr), size);
+            return 0;
         }
-        return 0;
     }
-
-
+    
     std::uintptr_t page_start_addr = reinterpret_cast<std::uintptr_t>(ptr) & (~run_time_variables::mask);
     std::uintptr_t page_footer_addr = page_start_addr + run_time_variables::footer_offset_from_start;
 
