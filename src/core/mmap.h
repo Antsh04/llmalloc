@@ -28,7 +28,7 @@ namespace mm_arena::core {
     std::pair<void *, bool> map_pages(std::size_t size);
 
     int mun_pages(void *ptr,
-                  std::size_t size);
+                  std::size_t size, bool huge_tlb_used);
 }
 
 #endif //HEAPCRAFT_MMAP_H

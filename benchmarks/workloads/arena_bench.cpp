@@ -212,6 +212,7 @@ BENCHMARK(bm_arena_allocate) -> Args( { 8, 64 }
 Iterations (
 
 
+
 200000
 )
 ->
@@ -220,6 +221,7 @@ BENCHMARK(bm_malloc_allocate) -> Args( { 8, 64 }
 )
 ->
 Iterations (
+
 
 
 200000
@@ -232,6 +234,7 @@ BENCHMARK(bm_jemalloc_allocate) -> Args( { 8, 64 }
 Iterations (
 
 
+
 200000
 )
 ->
@@ -240,6 +243,7 @@ BENCHMARK(bm_tcmalloc_allocate) -> Args( { 8, 64 }
 )
 ->
 Iterations (
+
 
 
 200000
@@ -254,6 +258,7 @@ BENCHMARK(bm_arena_allocate) -> Args( { 256, 4096 }
 Iterations (
 
 
+
 50000
 )
 ->
@@ -262,6 +267,7 @@ BENCHMARK(bm_malloc_allocate) -> Args( { 256, 4096 }
 )
 ->
 Iterations (
+
 
 
 50000
@@ -274,6 +280,7 @@ BENCHMARK(bm_jemalloc_allocate) -> Args( { 256, 4096 }
 Iterations (
 
 
+
 50000
 )
 ->
@@ -282,6 +289,7 @@ BENCHMARK(bm_tcmalloc_allocate) -> Args( { 256, 4096 }
 )
 ->
 Iterations (
+
 
 
 50000
@@ -296,6 +304,7 @@ BENCHMARK(bm_arena_allocate) -> Args( { 65536, 1048576 }
 Iterations (
 
 
+
 500
 )
 ->
@@ -304,6 +313,7 @@ BENCHMARK(bm_malloc_allocate) -> Args( { 65536, 1048576 }
 )
 ->
 Iterations (
+
 
 
 500
@@ -316,6 +326,7 @@ BENCHMARK(bm_jemalloc_allocate) -> Args( { 65536, 1048576 }
 Iterations (
 
 
+
 500
 )
 ->
@@ -324,6 +335,7 @@ BENCHMARK(bm_tcmalloc_allocate) -> Args( { 65536, 1048576 }
 )
 ->
 Iterations (
+
 
 
 500

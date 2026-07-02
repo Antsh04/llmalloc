@@ -13,11 +13,11 @@ namespace mm_arena::core {
 }
 
 struct bin_metadata {
-    mm_arena::core::arena_manager *arena;
-    page_metadata *active_page;
-    page_metadata *partial_filled_page;
-    page_metadata *full_page;
-    uint32_t last_page_allocation_count;
+    mm_arena::core::arena_manager *arena = nullptr;
+    page_metadata *active_page = nullptr;
+    page_metadata *partial_filled_page = nullptr;
+    page_metadata *full_page = nullptr;
+    uint32_t last_page_allocation_count = 1;
 
     page_metadata prototype;
 

@@ -24,7 +24,8 @@ namespace mm_arena::core {
 
         arena_end_ptr = base_offset + size;
         std::memset(page_bitmap, 0, sizeof(page_bitmap));
-        page_register = 0;
+        std::memset(l1_bitmap, 0, sizeof(l1_bitmap));
+        l2_bitmap = 0;
 
         std::uintptr_t offset = base_offset;
         for (uint8_t i = 3; i <= 11; i++) {
@@ -37,7 +38,6 @@ namespace mm_arena::core {
             cur_bin.active_page = reinterpret_cast<page_metadata *>(
                 offset + run_time_variables::footer_offset_from_start);
             offset += run_time_variables::page_size;
-
             page_metadata *footer = cur_bin.active_page;
             footer->prev = nullptr;
             footer->next = nullptr;
@@ -70,30 +70,35 @@ namespace mm_arena::core {
         }
     }
 
-    inline page_metadata *arena_manager::allocate_single_page(const page_metadata &prototype, uint8_t &reg) {
-        const std::uint8_t free_page_bitmap_index = static_cast<std::uint8_t>(std::countr_zero(
-            static_cast<std::uint64_t>(~reg)));
-        if (free_page_bitmap_index >= 8) {
-            try {
-                std::pair<void *, bool> mapped = mm_arena::core::map_pages(page_size);
-                auto *footer = reinterpret_cast<page_metadata *>(
-                    reinterpret_cast<std::byte *>(mapped.first) + (page_size - sizeof(page_metadata)));
-                std::memcpy(footer, &prototype, sizeof(page_metadata));
-                footer->page_size = page_size;
-                return footer;
-            } catch (const std::bad_alloc &) {
-                return nullptr;
+    inline page_metadata *arena_manager::allocate_single_page(const page_metadata &prototype) {
+        if (l2_bitmap == UINT32_MAX) [[unlikely]] {
+            std::pair<void *, bool> mapped = mm_arena::core::map_pages(page_size);
+            auto *footer = reinterpret_cast<page_metadata *>(
+                reinterpret_cast<std::byte *>(mapped.first) + (page_size - sizeof(page_metadata)));
+            std::memcpy(footer, &prototype, sizeof(page_metadata));
+            footer->page_size = page_size;
+            footer->huge_tlb_used = mapped.second;
+            return footer;
+        }
+
+        const std::uint8_t l2_idx = static_cast<std::uint8_t>(std::countr_zero(~l2_bitmap));
+        std::uint64_t &l1 = l1_bitmap[l2_idx];
+        const std::uint8_t l1_idx = static_cast<std::uint8_t>(std::countr_zero(~l1));
+
+        const std::uint32_t page_bitmap_idx = (static_cast<std::uint32_t>(l2_idx) << 6) | l1_idx;
+        std::uint64_t &bitmap = page_bitmap[page_bitmap_idx];
+        const std::uint8_t bit_idx = static_cast<std::uint8_t>(std::countr_zero(~bitmap));
+
+        bitmap |= (1ULL << bit_idx);
+        if (bitmap == UINT64_MAX) [[unlikely]] {
+            l1 |= (1ULL << l1_idx);
+
+            if (l1 == UINT64_MAX) [[unlikely]] {
+                l2_bitmap |= (1U << l2_idx);
             }
         }
 
-        std::uint64_t &bitmap = page_bitmap[free_page_bitmap_index];
-        const std::uint8_t free_page_index = static_cast<std::uint8_t>(std::countr_zero(~bitmap));
-
-        bitmap |= (1ULL << free_page_index);
-        if (bitmap == UINT64_MAX) [[unlikely]]
-                reg |= static_cast<uint8_t>(1u << free_page_bitmap_index);
-
-        const std::uintptr_t page_index = ((free_page_bitmap_index << 6) | free_page_index);
+        const std::uintptr_t page_index = (static_cast<std::uintptr_t>(page_bitmap_idx) << 6) | bit_idx;
 
         auto *footer = reinterpret_cast<page_metadata *>(
             reinterpret_cast<std::byte *>(base_offset) + (page_index << run_time_variables::page_size_log2) + (
@@ -106,9 +111,7 @@ namespace mm_arena::core {
     arena_page_request_return arena_manager::allocate_pages(const page_metadata &prototype, uint8_t n) {
         arena_page_request_return ret{};
 
-        uint8_t reg = page_register;
-
-        ret.active_page = allocate_single_page(prototype, reg);
+        ret.active_page = allocate_single_page(prototype);
         if (!ret.active_page) {
             return ret;
         }
@@ -116,14 +119,14 @@ namespace mm_arena::core {
         page_metadata *prev = ret.active_page;
 
         if (n > 1) {
-            ret.partial_page = allocate_single_page(prototype, reg);
+            ret.partial_page = allocate_single_page(prototype);
             if (ret.partial_page) {
                 prev->next = nullptr;
                 ret.partial_page->prev = nullptr;
                 prev = ret.partial_page;
 
                 for (uint8_t i = 2; i < n; ++i) {
-                    page_metadata *cur = allocate_single_page(prototype, reg);
+                    page_metadata *cur = allocate_single_page(prototype);
                     if (!cur) {
                         break;
                     }
@@ -141,8 +144,6 @@ namespace mm_arena::core {
             ret.active_page->next = nullptr;
         }
 
-        page_register = reg;
-
         return ret;
     }
 
@@ -157,14 +158,19 @@ namespace mm_arena::core {
             auto page_block_index = (page_index_from_start) >> 6;
             auto page_block_offset = page_index_from_start & 63;
 
-            page_register = static_cast<uint8_t>(page_register & ~(1ULL << page_block_index));
             page_bitmap[page_block_index] &= ~(1ULL << page_block_offset);
+
+            auto l2_idx = page_block_index >> 6;
+            auto l1_idx = page_block_index & 63;
+
+            l1_bitmap[l2_idx] &= ~(1ULL << l1_idx);
+            l2_bitmap &= ~(1U << l2_idx);
         } else [[unlikely]] {
             auto *footer = reinterpret_cast<page_metadata *>(ptr);
             std::size_t sz = footer->page_size;
             void *page_start = reinterpret_cast<void *>(
                 reinterpret_cast<std::uintptr_t>(ptr) - (sz - sizeof(page_metadata)));
-            mm_arena::core::mun_pages(page_start, sz);
+            mm_arena::core::mun_pages(page_start, sz, footer->huge_tlb_used);
         }
         return 0;
     }
@@ -180,6 +186,7 @@ namespace mm_arena::core {
             std::memset(footer, 0, sizeof(page_metadata));
             footer->bin_index = 255;
             footer->page_size = total_mapped_size;
+            footer->huge_tlb_used = mapped.second;
 
             return reinterpret_cast<void *>(reinterpret_cast<std::byte *>(mapped.first) +
                                             run_time_variables::page_metadata_size);

@@ -10,42 +10,42 @@
 #include<core/arena_page_request_return_struct.h>
 #include<core/segregated_bins.h>
 
-namespace  mm_arena::core {
+namespace mm_arena::core {
     class arena_manager {
     private:
-        segregated_bin seg ;
-        std::size_t size=0;
+        segregated_bin seg;
+        std::size_t size = 0;
         std::uintptr_t base_offset = 0;
         std::uintptr_t arena_end_ptr = 0;
-        uint64_t page_bitmap[8] = {0};
+        std::uint64_t page_bitmap[2048] = {0};
+        std::uint64_t l1_bitmap[32] = {0};
+        std::uint32_t l2_bitmap = 0;
 
-        std::size_t page_size=mm_arena::core::page_size();
-        uint8_t page_register=0;
-        bool mmap_huge_tlb_used=true;
+        std::size_t page_size = mm_arena::core::page_size();
+        bool mmap_huge_tlb_used = true;
 
     public:
-        void arena_init(std::size_t sz) ;
+        void arena_init(std::size_t sz);
 
         [[nodiscard]]
-        segregated_bin& get_seg() { return seg; }
+        segregated_bin &get_seg() { return seg; }
 
         [[nodiscard]]
-        arena_page_request_return allocate_pages(const page_metadata& page, uint8_t n);
+        arena_page_request_return allocate_pages(const page_metadata &page, uint8_t n);
 
         [[nodiscard]]
-        int deallocate(void* ptr) ;
+        int deallocate(void *ptr);
 
-        inline page_metadata* allocate_single_page(const page_metadata& prototype,std::uint8_t& reg);
-
-        [[nodiscard]]
-        void* allocate_new_custom_chunk(std::size_t s);
+        inline page_metadata *allocate_single_page(const page_metadata &prototype);
 
         [[nodiscard]]
-        bool is_inside_arena(void* ptr) const {
+        void *allocate_new_custom_chunk(std::size_t s);
+
+        [[nodiscard]]
+        bool is_inside_arena(void *ptr) const {
             return reinterpret_cast<std::uintptr_t>(ptr) >= base_offset &&
                    reinterpret_cast<std::uintptr_t>(ptr) < arena_end_ptr;
         }
-
     };
 }
 

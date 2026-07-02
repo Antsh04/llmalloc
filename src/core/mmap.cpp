@@ -7,11 +7,10 @@
 #include <sys/mman.h>
 #include <new>
 #include <unistd.h>
-#include <sys/auxv.h>
 
 namespace mm_arena::core {
     [[nodiscard]] std::size_t page_size() {
-        static const std::size_t base_size = ::getauxval(AT_PAGESZ);
+        static const std::uint32_t base_size = ::sysconf(_SC_PAGE_SIZE);
         return base_size;
     }
 
@@ -33,8 +32,8 @@ namespace mm_arena::core {
         return {p, huge_tlb_used};
     }
 
-    int mun_pages(void *ptr, std::size_t size) {
-        if ((reinterpret_cast<std::uintptr_t>(ptr) & (huge_page_size - 1)) == 0) {
+    int mun_pages(void *ptr, std::size_t size, bool huge_tlb_used) {
+        if (huge_tlb_used) {
             return ::munmap(ptr, align_to_huge(size));
         }
         return ::munmap(ptr, align_to_base(size));

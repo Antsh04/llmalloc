@@ -13,6 +13,7 @@ struct alignas(64) page_metadata {
     uint16_t free_count;
     uint8_t register_status;
     uint8_t bin_index;
+    bool huge_tlb_used;
 
     std::size_t page_size;
     page_metadata *next;
