@@ -19,7 +19,6 @@ private:
     mm_arena::core::arena_manager *ar;
     inline static constexpr std::size_t num_bins = 9;
     bin_metadata bin[num_bins];
-    uint32_t bin_space[5];
     friend class mm_arena::core::arena_manager;
 
 public:
