@@ -4,9 +4,10 @@
 
 #ifndef LLMALLOC_BIN_CONTROL_H
 #define LLMALLOC_BIN_CONTROL_H
-#include<core/page_metadata_footer.h>
-#include<cstdint>
-#include<core/arena_page_request_return_struct.h>
+
+#include <core/arena_page_request_return_struct.h>
+#include <core/page_metadata_footer.h>
+#include <cstdint>
 
 namespace mm_arena::core {
     class arena_manager;
@@ -19,13 +20,13 @@ struct bin_metadata {
     page_metadata *full_page = nullptr;
     uint32_t last_page_allocation_count = 1;
 
-    page_metadata prototype;
-
+    page_metadata prototype{};
 
     [[nodiscard]] void *allocate_block();
 
-    inline void deallocate_helper(page_metadata &footer, void *ptr);
+    [[nodiscard]] bool deallocate_helper(page_metadata &footer, void *ptr);
 
     [[nodiscard]] int deallocate_block(void *ptr, page_metadata *page);
 };
+
 #endif //LLMALLOC_BIN_CONTROL_H

@@ -1,129 +1,240 @@
 //
 // Created by antsh04 on 6/16/26.
-
 //
 
 #include "arena.h"
-#include<cstdint>
-#include<core/mmap.h>
 #include <bit>
-#include<core/page_metadata_footer.h>
-#include<cstring>
-#include<core/run_time_variable.h>
-#include<algorithm>
+#include <cassert>
+#include <cstdint>
+#include <core/mmap.h>
+#include <core/page_metadata_footer.h>
+#include <core/run_time_variable.h>
+#include <cstring>
+#include <limits>
+#include <new>
 
 namespace mm_arena::core {
-    void arena_manager::arena_init(const std::size_t sz) {
-        std::pair<void *, bool> l = mm_arena::core::map_pages(sz);
-        base_offset = reinterpret_cast<std::uintptr_t>(l.first);
-        mmap_huge_tlb_used = l.second;
-        size = mm_arena::core::align_to_base(sz);
-        if (mmap_huge_tlb_used) [[likely]] {
-            size = mm_arena::core::align_to_huge(sz);
-        }
-
-        arena_end_ptr = base_offset + size;
-        std::memset(page_bitmap, 0, sizeof(page_bitmap));
-        std::memset(l1_bitmap, 0, sizeof(l1_bitmap));
-        l2_bitmap = 0;
-
-        std::uintptr_t offset = base_offset;
-        for (uint8_t i = 3; i <= 11; i++) {
-            uint8_t index = i - 3;
-            bin_metadata &cur_bin = this->seg.bin[index];
-            seg.ar = this;
-
-            cur_bin.arena = this;
-
-            cur_bin.active_page = reinterpret_cast<page_metadata *>(
-                offset + run_time_variables::footer_offset_from_start);
-            offset += run_time_variables::page_size;
-            page_metadata *footer = cur_bin.active_page;
-            footer->prev = nullptr;
-            footer->next = nullptr;
-            footer->log2_size = i;
-            footer->page_size = this->page_size;
-            footer->bin_index = index;
-
-            footer->free_count = static_cast<uint16_t>(
-                (run_time_variables::page_size - run_time_variables::page_metadata_size) >> i);
-
-            for (uint8_t j = 0; j < 8; ++j)
-                footer->page_block_bitmap[j] = UINT64_MAX;
-
-            uint8_t full_free_registers = footer->free_count >> 6;
-            uint8_t remaining_free_bits = footer->free_count & 63;
-
-            footer->register_status = UINT8_MAX;
-            for (uint8_t j = 0; j < full_free_registers; ++j) {
-                footer->page_block_bitmap[j] = 0;
-                footer->register_status = static_cast<uint8_t>(footer->register_status & ~(1u << j));
-            }
-
-            if (remaining_free_bits) {
-                footer->page_block_bitmap[full_free_registers] = ~((1ULL << remaining_free_bits) - 1);
-                footer->register_status = static_cast<uint8_t>(footer->register_status & ~(1u << full_free_registers));
-            }
-
-            this->page_bitmap[0] |= (1ULL << index);
-            cur_bin.prototype = *footer;
-        }
+    arena_manager::~arena_manager() {
+        reset();
     }
 
-    inline page_metadata *arena_manager::allocate_single_page(const page_metadata &prototype) {
-        if (l2_bitmap == UINT32_MAX) [[unlikely]] {
-            std::pair<void *, bool> mapped = mm_arena::core::map_pages(page_size);
-            auto *footer = reinterpret_cast<page_metadata *>(
-                reinterpret_cast<std::byte *>(mapped.first) + (page_size - sizeof(page_metadata)));
-            std::memcpy(footer, &prototype, sizeof(page_metadata));
-            footer->page_size = page_size;
-            footer->huge_tlb_used = mapped.second;
-            return footer;
+    void arena_manager::reset() noexcept {
+        CustomChunkMeta *cm = custom_chunks_;
+        while (cm) {
+            CustomChunkMeta *next = cm->next;
+            mun_pages(cm->map_base, cm->mapped_size, cm->huge_tlb_used);
+            cm = next;
+        }
+        custom_chunks_ = nullptr;
+
+        Chunk *c = available_chunks_;
+        while (c) {
+            Chunk *next = c->hdr.next;
+            destroy_chunk(c);
+            c = next;
+        }
+        available_chunks_ = nullptr;
+
+        c = full_chunks_;
+        while (c) {
+            Chunk *next = c->hdr.next;
+            destroy_chunk(c);
+            c = next;
+        }
+        full_chunks_ = nullptr;
+        empty_chunk_count_ = 0;
+
+        for (std::size_t i = 0; i < segregated_bin::num_bins; ++i) {
+            seg.bin[i] = bin_metadata{};
+        }
+        seg.ar = nullptr;
+
+        radix_tree_.destroy();
+        initialized_ = false;
+    }
+
+    void arena_manager::link_chunk(Chunk *&head, Chunk *c) noexcept {
+        c->hdr.prev = nullptr;
+        c->hdr.next = head;
+        if (head) {
+            head->hdr.prev = c;
+        }
+        head = c;
+    }
+
+    void arena_manager::unlink_chunk(Chunk *&head, Chunk *c) noexcept {
+        if (c->hdr.prev) {
+            c->hdr.prev->hdr.next = c->hdr.next;
+        } else if (head == c) {
+            head = c->hdr.next;
+        }
+        if (c->hdr.next) {
+            c->hdr.next->hdr.prev = c->hdr.prev;
+        }
+        c->hdr.prev = nullptr;
+        c->hdr.next = nullptr;
+    }
+
+    Chunk *arena_manager::create_chunk() {
+        std::pair<void *, bool> mapped = mm_arena::core::map_pages(Chunk::kChunkBytes);
+        auto *c = static_cast<Chunk *>(mapped.first);
+
+        std::memset(&c->hdr, 0, sizeof(ChunkHeader));
+        c->hdr.free_pages = static_cast<std::uint16_t>(Chunk::kDataPages);
+        c->hdr.huge_tlb_used = mapped.second;
+        // 496 = 7 * 64 + 48, so bits 48..63 in page_bitmap[7] are permanently unavailable.
+        c->hdr.page_bitmap[7] = ~((1ULL << 48) - 1);
+
+        link_chunk(available_chunks_, c);
+        ++empty_chunk_count_;
+        return c;
+    }
+
+    void arena_manager::destroy_chunk(Chunk *c) noexcept {
+        if (!c) {
+            return;
+        }
+        const bool huge = c->hdr.huge_tlb_used;
+        mm_arena::core::mun_pages(static_cast<void *>(c), Chunk::kChunkBytes, huge);
+    }
+
+    void arena_manager::arena_init(const std::size_t /*sz*/) {
+        if (initialized_) {
+            reset();
+        }
+        assert(mm_arena::core::page_size() == run_time_variables::page_size &&
+               "llmalloc requires a 4096-byte OS base page size");
+
+        seg.ar = this;
+        Chunk *initial_chunk = create_chunk();
+
+        for (uint8_t i = 3; i <= 11; i++) {
+            const uint8_t index = static_cast<uint8_t>(i - 3);
+            bin_metadata &cur_bin = this->seg.bin[index];
+            cur_bin = bin_metadata{};
+            cur_bin.arena = this;
+
+            page_metadata proto{};
+            proto.log2_size = i;
+            proto.bin_index = index;
+            proto.free_count = static_cast<uint16_t>(run_time_variables::page_size >> i);
+
+            for (uint8_t j = 0; j < 8; ++j) {
+                proto.page_block_bitmap[j] = UINT64_MAX;
+            }
+
+            const auto full_free_registers = static_cast<uint8_t>(proto.free_count >> 6);
+            const auto remaining_free_bits = static_cast<uint8_t>(proto.free_count & 63);
+
+            proto.register_status = UINT8_MAX;
+            for (uint8_t j = 0; j < full_free_registers; ++j) {
+                proto.page_block_bitmap[j] = 0;
+                proto.register_status = static_cast<uint8_t>(proto.register_status & ~(1u << j));
+            }
+            if (remaining_free_bits) {
+                proto.page_block_bitmap[full_free_registers] = ~((1ULL << remaining_free_bits) - 1);
+                proto.register_status = static_cast<uint8_t>(
+                    proto.register_status & ~(1u << full_free_registers));
+            }
+
+            cur_bin.prototype = proto;
+
+            // Claim page `index` directly from initial_chunk for active_page.
+            initial_chunk->hdr.page_bitmap[0] |= (1ULL << index);
+            --initial_chunk->hdr.free_pages;
+            if (index == 0) {
+                --empty_chunk_count_;
+            }
+
+            page_metadata *pm = &initial_chunk->metas[index];
+            std::memcpy(pm, &proto, sizeof(page_metadata));
+            pm->chunk = initial_chunk;
+            pm->page_base = reinterpret_cast<std::byte *>(initial_chunk) +
+                            ((Chunk::kMetadataPages + index) << run_time_variables::page_size_log2);
+
+            if (!radix_tree_.set(pm->page_base, RadixTree::encode_page(pm))) {
+                throw std::bad_alloc();
+            }
+            cur_bin.active_page = pm;
         }
 
-        const std::uint8_t l2_idx = static_cast<std::uint8_t>(std::countr_zero(~l2_bitmap));
-        std::uint64_t &l1 = l1_bitmap[l2_idx];
-        const std::uint8_t l1_idx = static_cast<std::uint8_t>(std::countr_zero(~l1));
+        initialized_ = true;
+    }
 
-        const std::uint32_t page_bitmap_idx = (static_cast<std::uint32_t>(l2_idx) << 6) | l1_idx;
-        std::uint64_t &bitmap = page_bitmap[page_bitmap_idx];
-        const std::uint8_t bit_idx = static_cast<std::uint8_t>(std::countr_zero(~bitmap));
+    page_metadata *arena_manager::allocate_single_page(const page_metadata &prototype) {
+        Chunk *c = available_chunks_;
+        if (!c) [[unlikely]] {
+            try {
+                c = create_chunk();
+            } catch (const std::bad_alloc &) {
+                return nullptr;
+            }
+        }
+
+        const bool was_empty = (c->hdr.free_pages == Chunk::kDataPages);
+
+        const auto word_idx = static_cast<uint8_t>(
+            std::countr_zero(static_cast<unsigned int>(static_cast<uint8_t>(~c->hdr.l1_status))));
+        std::uint64_t &bitmap = c->hdr.page_bitmap[word_idx];
+        const auto bit_idx = static_cast<uint8_t>(std::countr_zero(~bitmap));
 
         bitmap |= (1ULL << bit_idx);
         if (bitmap == UINT64_MAX) [[unlikely]] {
-            l1 |= (1ULL << l1_idx);
-
-            if (l1 == UINT64_MAX) [[unlikely]] {
-                l2_bitmap |= (1U << l2_idx);
-            }
+            c->hdr.l1_status |= static_cast<uint8_t>(1u << word_idx);
         }
 
-        const std::uintptr_t page_index = (static_cast<std::uintptr_t>(page_bitmap_idx) << 6) | bit_idx;
+        if (was_empty) {
+            --empty_chunk_count_;
+        }
+        --c->hdr.free_pages;
+        if (c->hdr.free_pages == 0) [[unlikely]] {
+            unlink_chunk(available_chunks_, c);
+            link_chunk(full_chunks_, c);
+        }
 
-        auto *footer = reinterpret_cast<page_metadata *>(
-            reinterpret_cast<std::byte *>(base_offset) + (page_index << run_time_variables::page_size_log2) + (
-                page_size - sizeof(page_metadata)));
-        std::memcpy(footer, &prototype, sizeof(page_metadata));
+        const std::size_t page_idx = (static_cast<std::size_t>(word_idx) << 6) | bit_idx;
+        page_metadata *pm = &c->metas[page_idx];
+        std::memcpy(pm, &prototype, sizeof(page_metadata));
+        pm->chunk = c;
+        pm->page_base = reinterpret_cast<std::byte *>(c) +
+                        ((Chunk::kMetadataPages + page_idx) << run_time_variables::page_size_log2);
 
-        return footer;
+        if (!radix_tree_.set(pm->page_base, RadixTree::encode_page(pm))) {
+            // Roll back page bit if radix allocation failed.
+            bitmap &= ~(1ULL << bit_idx);
+            c->hdr.l1_status = static_cast<uint8_t>(c->hdr.l1_status & ~(1u << word_idx));
+            if (c->hdr.free_pages == 0) {
+                unlink_chunk(full_chunks_, c);
+                link_chunk(available_chunks_, c);
+            }
+            ++c->hdr.free_pages;
+            if (c->hdr.free_pages == Chunk::kDataPages) {
+                ++empty_chunk_count_;
+            }
+            return nullptr;
+        }
+
+        return pm;
     }
 
     arena_page_request_return arena_manager::allocate_pages(const page_metadata &prototype, uint8_t n) {
         arena_page_request_return ret{};
+        if (n == 0) {
+            n = 1;
+        }
 
         ret.active_page = allocate_single_page(prototype);
         if (!ret.active_page) {
             return ret;
         }
-
-        page_metadata *prev = ret.active_page;
+        ret.active_page->next = nullptr;
+        ret.active_page->prev = nullptr;
 
         if (n > 1) {
             ret.partial_page = allocate_single_page(prototype);
             if (ret.partial_page) {
-                prev->next = nullptr;
                 ret.partial_page->prev = nullptr;
-                prev = ret.partial_page;
+                page_metadata *prev = ret.partial_page;
 
                 for (uint8_t i = 2; i < n; ++i) {
                     page_metadata *cur = allocate_single_page(prototype);
@@ -138,60 +249,130 @@ namespace mm_arena::core {
                 ret.partial_end = prev;
                 ret.partial_end->next = nullptr;
             }
-        } else {
-            ret.partial_page = nullptr;
-            ret.partial_end = nullptr;
-            ret.active_page->next = nullptr;
         }
 
         return ret;
     }
 
-    int arena_manager::deallocate(void *ptr) {
-        bool page_claim_back_by_arena = reinterpret_cast<std::uintptr_t>(ptr) >= base_offset && reinterpret_cast<
-                                            std::uintptr_t>(ptr) < arena_end_ptr;
-        if (page_claim_back_by_arena) [[likely]] {
-            auto page_start_addr = reinterpret_cast<std::uintptr_t>(ptr) -
-                                   run_time_variables::page_start_offset_from_footer;
-            auto page_index_from_start = (page_start_addr - base_offset) >> run_time_variables::page_size_log2;
-
-            auto page_block_index = (page_index_from_start) >> 6;
-            auto page_block_offset = page_index_from_start & 63;
-
-            page_bitmap[page_block_index] &= ~(1ULL << page_block_offset);
-
-            auto l2_idx = page_block_index >> 6;
-            auto l1_idx = page_block_index & 63;
-
-            l1_bitmap[l2_idx] &= ~(1ULL << l1_idx);
-            l2_bitmap &= ~(1U << l2_idx);
-        } else [[unlikely]] {
-            auto *footer = reinterpret_cast<page_metadata *>(ptr);
-            std::size_t sz = footer->page_size;
-            void *page_start = reinterpret_cast<void *>(
-                reinterpret_cast<std::uintptr_t>(ptr) - (sz - sizeof(page_metadata)));
-            mm_arena::core::mun_pages(page_start, sz, footer->huge_tlb_used);
+    int arena_manager::deallocate(void *page_meta_ptr) {
+        if (!page_meta_ptr) {
+            return -1;
         }
+
+        auto *pm = static_cast<page_metadata *>(page_meta_ptr);
+        Chunk *c = pm->chunk;
+        if (!c) {
+            return -1;
+        }
+
+        radix_tree_.clear(pm->page_base);
+
+        const auto page_idx = static_cast<std::size_t>(pm - c->metas);
+        const auto word_idx = static_cast<uint8_t>(page_idx >> 6);
+        const auto bit_idx = static_cast<uint8_t>(page_idx & 63);
+
+        const bool was_full = (c->hdr.free_pages == 0);
+        c->hdr.page_bitmap[word_idx] &= ~(1ULL << bit_idx);
+        c->hdr.l1_status = static_cast<uint8_t>(c->hdr.l1_status & ~(1u << word_idx));
+        ++c->hdr.free_pages;
+
+        if (was_full) [[unlikely]] {
+            unlink_chunk(full_chunks_, c);
+            link_chunk(available_chunks_, c);
+        }
+
+        if (c->hdr.free_pages == Chunk::kDataPages) {
+            ++empty_chunk_count_;
+            if (empty_chunk_count_ > 1) {
+                unlink_chunk(available_chunks_, c);
+                --empty_chunk_count_;
+                destroy_chunk(c);
+            }
+        }
+
         return 0;
     }
 
-    void *arena_manager::allocate_new_custom_chunk(std::size_t s) {
-        std::size_t aligned_user_size = mm_arena::core::align_to_base(s);
-        std::size_t total_mapped_size = aligned_user_size + page_size;
+    void *arena_manager::allocate_new_custom_chunk(std::size_t s, std::size_t alignment) {
+        if (s == 0) {
+            s = run_time_variables::page_size;
+        }
+        if (alignment < run_time_variables::page_size) {
+            alignment = run_time_variables::page_size;
+        }
+        if (!std::has_single_bit(alignment)) {
+            return nullptr;
+        }
 
+        const std::size_t extra_align = (alignment > run_time_variables::page_size) ? alignment : 0;
+        if (s > std::numeric_limits<std::size_t>::max() - run_time_variables::page_size - extra_align) {
+            return nullptr;
+        }
+
+        const std::size_t mapped_size = mm_arena::core::align_to_base(s + extra_align);
+        void *map_base = nullptr;
+        bool huge_tlb_used = false;
         try {
-            std::pair<void *, bool> mapped = mm_arena::core::map_pages(total_mapped_size);
-
-            auto *footer = reinterpret_cast<page_metadata *>(mapped.first);
-            std::memset(footer, 0, sizeof(page_metadata));
-            footer->bin_index = 255;
-            footer->page_size = total_mapped_size;
-            footer->huge_tlb_used = mapped.second;
-
-            return reinterpret_cast<void *>(reinterpret_cast<std::byte *>(mapped.first) +
-                                            run_time_variables::page_metadata_size);
+            auto mapped = mm_arena::core::map_pages(mapped_size);
+            map_base = mapped.first;
+            huge_tlb_used = mapped.second;
         } catch (const std::bad_alloc &) {
             return nullptr;
         }
+
+        const std::uintptr_t raw = reinterpret_cast<std::uintptr_t>(map_base);
+        const std::uintptr_t aligned_addr = (raw + alignment - 1) & ~(alignment - 1);
+        void *user_ptr = reinterpret_cast<void *>(aligned_addr);
+
+        auto *meta = static_cast<CustomChunkMeta *>(seg.allocate(sizeof(CustomChunkMeta)));
+        if (!meta) {
+            mm_arena::core::mun_pages(map_base, mapped_size, huge_tlb_used);
+            return nullptr;
+        }
+
+        meta->map_base = map_base;
+        meta->user_ptr = user_ptr;
+        meta->user_size = s;
+        meta->mapped_size = mapped_size;
+        meta->huge_tlb_used = huge_tlb_used;
+        meta->prev = nullptr;
+        meta->next = custom_chunks_;
+
+        if (!radix_tree_.set(user_ptr, RadixTree::encode_custom(meta))) {
+            (void)seg.deallocate(meta);
+            mm_arena::core::mun_pages(map_base, mapped_size, huge_tlb_used);
+            return nullptr;
+        }
+
+        if (custom_chunks_) {
+            custom_chunks_->prev = meta;
+        }
+        custom_chunks_ = meta;
+        return user_ptr;
+    }
+
+    int arena_manager::deallocate_custom_chunk(void *ptr, CustomChunkMeta *meta) {
+        if (!meta || meta->user_ptr != ptr) {
+            return -1;
+        }
+
+        radix_tree_.clear(meta->user_ptr);
+
+        if (meta->prev) {
+            meta->prev->next = meta->next;
+        } else if (custom_chunks_ == meta) {
+            custom_chunks_ = meta->next;
+        }
+        if (meta->next) {
+            meta->next->prev = meta->prev;
+        }
+
+        void *map_base = meta->map_base;
+        const std::size_t mapped_size = meta->mapped_size;
+        const bool huge_tlb_used = meta->huge_tlb_used;
+
+        (void)seg.deallocate(meta);
+        mm_arena::core::mun_pages(map_base, mapped_size, huge_tlb_used);
+        return 0;
     }
 }

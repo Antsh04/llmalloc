@@ -1,120 +1,134 @@
 //
 // Created by antsh04 on 6/25/26.
 //
+
 #include "core/bin_control.h"
-#include"core/run_time_variable.h"
-#include<bit>
-#include<core/arena.h>
+#include "core/run_time_variable.h"
+#include <bit>
+#include <core/arena.h>
 
 void *bin_metadata::allocate_block() {
     page_metadata *page = active_page;
 
-    // Slow path
-    if (page->free_count == 0) [[unlikely]] {
+    // Slow path: current active_page is exhausted or bin is uninitialized.
+    if (!page || page->free_count == 0) [[unlikely]] {
+        if (!arena) [[unlikely]] {
+            return nullptr;
+        }
         page_metadata *old = page;
         if (partial_filled_page) [[likely]] {
-            old->next = partial_filled_page;
+            page = partial_filled_page;
             partial_filled_page = partial_filled_page->next;
-
-            if (partial_filled_page)
+            if (partial_filled_page) {
                 partial_filled_page->prev = nullptr;
-
-            old->next->next = nullptr;
+            }
+            page->next = nullptr;
+            page->prev = nullptr;
         } else {
-            arena_page_request_return pg = arena->allocate_pages(
-                prototype, static_cast<uint8_t>(last_page_allocation_count << 1));
+            // Keep refill batch small so transient bursts do not strand dozens of empty pages.
+            constexpr uint8_t MAX_BATCH = 4;
+            const uint8_t batch = (last_page_allocation_count < MAX_BATCH)
+                                      ? static_cast<uint8_t>(last_page_allocation_count << 1)
+                                      : MAX_BATCH;
+
+            arena_page_request_return pg = arena->allocate_pages(prototype, batch);
             if (!pg.active_page) [[unlikely]] {
                 return nullptr;
             }
 
-            old->next = pg.active_page;
-
             if (pg.partial_page) {
                 pg.partial_end->next = partial_filled_page;
-
-                if (partial_filled_page)
+                if (partial_filled_page) {
                     partial_filled_page->prev = pg.partial_end;
-
+                }
                 partial_filled_page = pg.partial_page;
             }
 
-            constexpr uint8_t MAX_BATCH = 64;
-
-            if (last_page_allocation_count < MAX_BATCH)
-                last_page_allocation_count <<= 1;
+            last_page_allocation_count = batch;
+            page = pg.active_page;
+            page->prev = nullptr;
+            page->next = nullptr;
         }
 
-        page = old->next;
         active_page = page;
 
-        page->prev = nullptr;
-
-        old->next = full_page;
-        old->prev = nullptr;
-
-        if (full_page)
-            full_page->prev = old;
-
-        full_page = old;
+        if (old) [[likely]] {
+            old->next = full_page;
+            old->prev = nullptr;
+            if (full_page) {
+                full_page->prev = old;
+            }
+            full_page = old;
+        }
     }
 
-    const std::size_t page_size = page->page_size;
     const std::size_t log2_size = page->log2_size;
 
-    const auto fre_reg = static_cast<std::uint8_t>(std::countr_zero(
-        static_cast<std::uint64_t>(~page->register_status)));
+    const auto fre_reg = static_cast<std::uint8_t>(
+        std::countr_zero(static_cast<unsigned int>(static_cast<std::uint8_t>(~page->register_status))));
 
     std::uint64_t &bitmap = page->page_block_bitmap[fre_reg];
-    const std::uint8_t bit = static_cast<std::uint8_t>(std::countr_zero(~bitmap));
+    const auto bit = static_cast<std::uint8_t>(std::countr_zero(~bitmap));
 
     bitmap |= (1ULL << bit);
-    if (bitmap == UINT64_MAX)
+    if (bitmap == UINT64_MAX) [[unlikely]] {
         page->register_status |= static_cast<uint8_t>(1u << fre_reg);
+    }
     --page->free_count;
 
-    std::byte *page_start = reinterpret_cast<std::byte *>(page) + sizeof(page_metadata) - page_size;
+    auto *page_start = static_cast<std::byte *>(page->page_base);
     const std::size_t absolute_index = (static_cast<std::size_t>(fre_reg) << 6) | bit;
 
-    return reinterpret_cast<void *>(page_start + (absolute_index << log2_size));
+    return page_start + (absolute_index << log2_size);
 }
 
+bool bin_metadata::deallocate_helper(page_metadata &footer, void *ptr) {
+    const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(ptr);
+    const std::uintptr_t block_mask = (1ULL << footer.log2_size) - 1;
+    if ((addr & block_mask) != 0) [[unlikely]] {
+        return false; // Reject unaligned / interior pointers.
+    }
 
-inline void bin_metadata::deallocate_helper(page_metadata &footer, void *ptr) {
-    footer.free_count++;
+    const std::uintptr_t page_start_addr = reinterpret_cast<std::uintptr_t>(footer.page_base);
+    const auto block_index = static_cast<std::uint16_t>((addr - page_start_addr) >> footer.log2_size);
 
-    std::uintptr_t page_start_addr = reinterpret_cast<std::uintptr_t>(ptr) & (~run_time_variables::mask);
-    auto block_index = static_cast<std::uint16_t>(
-        (reinterpret_cast<std::uintptr_t>(ptr) - page_start_addr) >> (footer.log2_size));
+    const std::size_t bitmap_block = block_index >> 6;
+    const std::size_t block_offset = block_index & 63;
+    const std::uint64_t bit_mask = 1ULL << block_offset;
 
-    std::uint64_t bitmap_block = block_index >> 6;
-    std::uint64_t block_offset = block_index & 63;
-    footer.page_block_bitmap[bitmap_block] &= ~(1ULL << block_offset);
+    if ((footer.page_block_bitmap[bitmap_block] & bit_mask) == 0) [[unlikely]] {
+        return false; // Double-free detected.
+    }
 
-    footer.register_status = static_cast<uint8_t>(footer.register_status & ~(1ULL << bitmap_block));
+    footer.page_block_bitmap[bitmap_block] &= ~bit_mask;
+    footer.register_status = static_cast<uint8_t>(footer.register_status & ~(1u << bitmap_block));
+    ++footer.free_count;
+    return true;
 }
-
 
 int bin_metadata::deallocate_block(void *ptr, page_metadata *page_footer) {
-    auto &footer = *reinterpret_cast<page_metadata *>(page_footer);
-    bool was_full = (footer.free_count == 0);
-    bool is_active = (&footer == active_page);
+    if (!page_footer || !arena) [[unlikely]] {
+        return -1;
+    }
 
-    deallocate_helper(footer, ptr);
+    auto &footer = *page_footer;
+    const bool was_full = (footer.free_count == 0);
+    const bool is_active = (&footer == active_page);
 
-    //if deallocated block was in partial_filled page
-    auto block_free_for_page_annihilation = static_cast<uint16_t>(
-        (run_time_variables::page_size - run_time_variables::page_metadata_size) >> footer.log2_size);
-    bool need_to_fallback_to_arena = footer.free_count == block_free_for_page_annihilation;
+    if (!deallocate_helper(footer, ptr)) [[unlikely]] {
+        return -1;
+    }
+
+    const auto max_blocks = static_cast<uint16_t>(run_time_variables::page_size >> footer.log2_size);
+    const bool need_to_fallback_to_arena = (footer.free_count == max_blocks);
+
     if (!is_active && need_to_fallback_to_arena) [[likely]] {
         if (&footer == partial_filled_page) [[unlikely]] {
             partial_filled_page = footer.next;
         }
-
         if (&footer == full_page) [[unlikely]] {
             full_page = footer.next;
         }
-
-
         if (footer.next) [[likely]] {
             footer.next->prev = footer.prev;
         }
@@ -125,41 +139,29 @@ int bin_metadata::deallocate_block(void *ptr, page_metadata *page_footer) {
         footer.prev = nullptr;
         footer.next = nullptr;
 
-        int t = arena->deallocate(static_cast<void *>(page_footer));
+        return arena->deallocate(&footer);
+    }
 
-        if (t) [[unlikely]] {
-            return 1;
-        }
+    if (is_active) [[unlikely]] {
         return 0;
     }
 
-    if (&footer == active_page) [[unlikely]] {
-        return 0;
-    }
-    //if current block was in a full page
     if (was_full) [[likely]] {
-        //removing from full page list
         if (footer.next) [[likely]] {
             footer.next->prev = footer.prev;
         }
-
-        //checking if this page is current full page head in bin control struct
         if (&footer == full_page) [[unlikely]] {
             full_page = footer.next;
         }
-
-        //removing from full page list
         if (footer.prev) [[likely]] {
             footer.prev->next = footer.next;
         }
 
         footer.prev = nullptr;
         footer.next = partial_filled_page;
-
         if (partial_filled_page) {
             partial_filled_page->prev = &footer;
         }
-
         partial_filled_page = &footer;
     }
 
