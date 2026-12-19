@@ -297,11 +297,11 @@ namespace mm_arena::core {
         if (s == 0) {
             s = run_time_variables::page_size;
         }
-        if (alignment < run_time_variables::page_size) {
-            alignment = run_time_variables::page_size;
-        }
         if (!std::has_single_bit(alignment)) {
             return nullptr;
+        }
+        if (alignment < run_time_variables::page_size) {
+            alignment = run_time_variables::page_size;
         }
 
         const std::size_t extra_align = (alignment > run_time_variables::page_size) ? alignment : 0;

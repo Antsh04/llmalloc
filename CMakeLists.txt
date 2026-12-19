@@ -100,6 +100,14 @@ if(LLMALLOC_BUILD_TESTS)
     target_link_libraries(radix_tree_test PRIVATE llmalloc project_warnings gtest_main)
     gtest_discover_tests(radix_tree_test)
 
+    add_executable(arena_test tests/arena_test.cpp)
+    target_link_libraries(arena_test PRIVATE llmalloc project_warnings gtest_main)
+    gtest_discover_tests(arena_test)
+
+    add_executable(bin_control_test tests/bin_control_test.cpp)
+    target_link_libraries(bin_control_test PRIVATE llmalloc project_warnings gtest_main)
+    gtest_discover_tests(bin_control_test)
+
     add_executable(segregated_bin_test tests/segregated_bin_test.cpp)
     target_link_libraries(segregated_bin_test PRIVATE llmalloc project_warnings gtest_main)
     gtest_discover_tests(segregated_bin_test)

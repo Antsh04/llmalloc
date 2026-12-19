@@ -35,9 +35,7 @@ namespace mm_arena::core {
 
         std::uintptr_t expected = 0;
         const std::uintptr_t desired = reinterpret_cast<std::uintptr_t>(fresh);
-        if (!slot.compare_exchange_strong(expected, desired,
-                                          std::memory_order_acq_rel,
-                                          std::memory_order_acquire)) {
+        if (!slot.compare_exchange_strong(expected, desired, std::memory_order_acq_rel, std::memory_order_acquire)) {
             free_node(fresh);
             return reinterpret_cast<Node *>(expected);
         }
@@ -60,9 +58,7 @@ namespace mm_arena::core {
                 return false;
             }
             Node *expected = nullptr;
-            if (!root_.compare_exchange_strong(expected, fresh,
-                                               std::memory_order_acq_rel,
-                                               std::memory_order_acquire)) {
+            if (!root_.compare_exchange_strong(expected, fresh, std::memory_order_acq_rel, std::memory_order_acquire)) {
                 free_node(fresh);
                 l1 = expected;
             } else {

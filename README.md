@@ -1,5 +1,7 @@
 # llmalloc
 
+[![CI](https://github.com/Antsh04/llmalloc/actions/workflows/ci.yml/badge.svg)](https://github.com/Antsh04/llmalloc/actions/workflows/ci.yml)
+
 A high-performance C++23 user-space memory allocator built iteratively from raw OS `mmap` baselines toward a multi-threaded, NUMA-aware allocator.
 
 ## Architecture (Phase III — `exp/03`)
@@ -25,6 +27,18 @@ ctest --test-dir build-san --output-on-failure
 # Benchmarks (vs glibc, jemalloc 5.3.0, tcmalloc 2.15)
 ./build/seg_benchmark
 ```
+
+## Continuous Integration
+
+GitHub Actions ([`ci.yml`](.github/workflows/ci.yml)) runs on **`ubuntu-26.04`** for pushes and PRs on `main`, `exp/**`, and `exp-*` tags:
+
+| Job | Compiler | Config | Checks |
+| :--- | :--- | :--- | :--- |
+| `gcc / Release (LTO)` | GCC | `Release`, LTO `ON` | `-Werror -Wconversion -Wshadow` + `ctest` |
+| `gcc / Debug (ASan+UBSan)` | GCC | `Debug`, ASan + UBSan + LSan | Strict runtime checks + `ctest` |
+| `clang / Release (LTO)` | Clang | `Release`, LTO `ON` | `-Werror -Wconversion -Wshadow` + `ctest` |
+| `clang / Debug (ASan+UBSan)` | Clang | `Debug`, ASan + UBSan + LSan | Strict runtime checks + `ctest` |
+| `Standalone Library (No Deps)` | GCC | `Release`, tests/benchmarks `OFF` | Zero external dependencies build |
 
 ## Phase Progression
 
